@@ -665,8 +665,19 @@ static void VS_CC deScratchCreate(const VSMap *in, VSMap *out, void *userData, V
     if (down_height < 2)
         RETERROR("Descratch: blurlen is too large for the clip height!");
 
-    VSMap *args1 = vsapi->createMap();
-    vsapi->mapSetNode(args1, "clip", d->node, maAppend);
+    // The blur works on whole frames, as in AviSynth. For frames flagged as interlaced the resizer would process each
+    // field on its own and reject heights that are not divisible by 4 with 4:2:0.
+    VSMap *args0 = vsapi->createMap();
+    vsapi->mapSetNode(args0, "clip", d->node, maAppend);
+    vsapi->mapSetData(args0, "props", "_FieldBased", -1, dtUtf8, maAppend);
+    VSMap *args1 = vsapi->invoke(vsapi->getPluginByID(VSH_STD_PLUGIN_ID, core), "RemoveFrameProps", args0);
+    vsapi->freeMap(args0);
+    if (vsapi->mapGetError(args1)) {
+        vsapi->mapSetError(out, vsapi->mapGetError(args1));
+        vsapi->freeMap(args1);
+        vsapi->freeNode(d->node);
+        return;
+    }
     vsapi->mapSetInt(args1, "width", d->width, maAppend);
     vsapi->mapSetInt(args1, "height", down_height, maAppend);
     VSMap *args2 = vsapi->invoke(vsapi->getPluginByID(VSH_RESIZE_PLUGIN_ID, core), "Bilinear", args1);
