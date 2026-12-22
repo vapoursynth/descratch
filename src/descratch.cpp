@@ -13,17 +13,12 @@ This plugin removes vertical scratches from digitized films.
 #include <avisynth.h>
 #include <VapourSynth4.h>
 #include <VSHelper4.h>
+#include "kernels.h"
 #include <cstdlib>
 #include <algorithm>
 #include <memory>
-#include <cassert>
 #include <climits>
-
-constexpr BYTE SD_NULL = 0;
-constexpr BYTE SD_EXTREM = 1;
-constexpr BYTE SD_TESTED = 2;
-constexpr BYTE SD_GOOD = 4;
-constexpr BYTE SD_REJECT = 8;
+#include <string>
 
 constexpr int MODE_NONE = 0;
 constexpr int MODE_LOW = 1;
@@ -49,7 +44,9 @@ struct DeScratchShared {
     int minwidth;
     int wleft;
     int wright;
+    int opt;
 
+    const DeScratchKernels *kernels = nullptr;
     BYTE *scratchdata = nullptr;
     BYTE *buf = nullptr;
     int buf_pitch;
@@ -71,7 +68,7 @@ class DeScratch : public GenericVideoFilter, private DeScratchShared {
 public:
     DeScratch(PClip _child, int _mindif, int _asym, int _maxgap, int _maxwidth,
         int _minlen, int _maxlen, float _maxangle, int _blurlen, int _keep, int _border,
-        int _modeY, int _modeU, int _modeV, int _mindifUV, bool _mark, int _minwidth, int _wleft, int _wright, IScriptEnvironment *env);
+        int _modeY, int _modeU, int _modeV, int _mindifUV, bool _mark, int _minwidth, int _wleft, int _wright, int _opt, IScriptEnvironment *env);
 
     PVideoFrame __stdcall GetFrame(int n, IScriptEnvironment *env);
 };
@@ -79,10 +76,12 @@ public:
 //Here is the acutal constructor code used
 DeScratch::DeScratch(PClip _child, int _mindif, int _asym, int _maxgap, int _maxwidth,
     int _minlen, int _maxlen, float _maxangle, int _blurlen, int _keep, int _border,
-    int _modeY, int _modeU, int _modeV, int _mindifUV, bool _mark, int _minwidth, int _wleft, int _wright, IScriptEnvironment *env) :
+    int _modeY, int _modeU, int _modeV, int _mindifUV, bool _mark, int _minwidth, int _wleft, int _wright, int _opt, IScriptEnvironment *env) :
     GenericVideoFilter(_child), DeScratchShared{ _mindif, _asym , _maxgap, _maxwidth,
         _minlen, _maxlen, _maxangle, _blurlen, _keep, _border,
-        _modeY, _modeU, _modeV, _mindifUV, _mark, _minwidth, _wleft, _wright } {
+        _modeY, _modeU, _modeV, _mindifUV, _mark, _minwidth, _wleft, _wright, _opt } {
+    if (const char *error = select_kernels(opt, &kernels))
+        env->ThrowError("Descratch: %s", error);
     if (mindif <= 0)
         env->ThrowError("Descratch: mindif must be positive!");
     if (asym < 0)
@@ -131,7 +130,7 @@ DeScratch::DeScratch(PClip _child, int _mindif, int _asym, int _maxgap, int _max
         env->ThrowError("Descratch: must be: left < right <= width!");
 
     // create temporary array for scratches data
-    scratchdata = (BYTE *)malloc(vi.height * vi.width);
+    scratchdata = (BYTE *)malloc(vi.height * vi.width + SCRATCHDATA_PADDING);
     if (!scratchdata)
         env->ThrowError("Descratch: out of memory!");
 
@@ -150,270 +149,24 @@ DeScratch::DeScratch(PClip _child, int _mindif, int _asym, int _maxgap, int _max
         env->ThrowError("Descratch: out of memory!");
 }
 
-template<int maxwidth>
-static void  get_extrems_plane(const BYTE *VS_RESTRICT s, ptrdiff_t src_pitch, int row_size, int height, BYTE *VS_RESTRICT d, int mindif, int asym) {
-    constexpr int mw0 = (maxwidth + 1) / 2; // 7
-    constexpr int mwp1 = mw0 + 1; // 8
-    constexpr int mwm1 = mw0 - 1; // 6
-
-    if (mindif > 0) { // black (low value) scratches
-
-        for (int h = 0; h < height; h += 1) {
-            for (int row = 0; row < mwp1; row += 1)
-                d[row] = SD_NULL;
-            for (int row = mwp1; row < row_size - mwp1; row += 1) {    // middle rows
-                if ((s[row - mw0] - s[row] > mindif) && (s[row + mw0] - s[row] > mindif)
-                    && (abs(s[row - mwp1] - s[row + mwp1]) <= asym)
-                    && (s[row - mw0] - s[row - mwm1] + s[row + mw0] - s[row + mwm1] > s[row - mwp1] - s[row - mw0] + s[row + mwp1] - s[row + mw0]))
-                    d[row] = SD_EXTREM;  // sharp extremum found
-                else
-                    d[row] = SD_NULL;
-            }
-            for (int row = row_size - mwp1; row < row_size; row += 1)
-                d[row] = SD_NULL;
-
-            s += src_pitch;
-            d += row_size;
-        }
-
-    } else {    // white (high value) scratches
-
-        for (int h = 0; h < height; h += 1) {
-            for (int row = 0; row < mwp1; row += 1)
-                d[row] = SD_NULL;
-            for (int row = mwp1; row < row_size - mwp1; row += 1) {    // middle rows
-                if ((s[row - mw0] - s[row] < mindif) && (s[row + mw0] - s[row] < mindif)
-                    && (abs(s[row - mwp1] - s[row + mwp1]) <= asym)
-                    && (s[row - mw0] - s[row - mwm1] + s[row + mw0] - s[row + mwm1] < s[row - mwp1] - s[row - mw0] + s[row + mwp1] - s[row + mw0]))
-                    d[row] = SD_EXTREM;    // sharp extremum found
-                else
-                    d[row] = SD_NULL;
-            }
-            for (int row = row_size - mwp1; row < row_size; row += 1)
-                d[row] = SD_NULL;
-
-            s += src_pitch;
-            d += row_size;
-        }
-    }
-}
-
-// removewidth = minwidth - 2;
-template<int removewidth>
-static void  remove_min_extrems_plane(const BYTE *VS_RESTRICT s, ptrdiff_t src_pitch, int row_size, int height, BYTE *VS_RESTRICT d, int mindif, int asym) {
-    constexpr int rw0 = (removewidth + 1) / 2;
-    constexpr int rwp1 = rw0 + 1;
-    constexpr int rwm1 = rw0 - 1;
-
-    if (mindif > 0) { // black (low value) scratches
-
-        for (int h = 0; h < height; h += 1) {
-            for (int row = rwp1; row < row_size - rwp1; row += 1) {
-                if (d[row] == SD_EXTREM && (s[row - rw0] - s[row] > mindif) && (s[row + rw0] - s[row] > mindif)
-                    && (abs(s[row - rwp1] - s[row + rwp1]) <= asym)
-                    && (s[row - rw0] - s[row - rwm1] + s[row + rw0] - s[row + rwm1] > s[row - rwp1] - s[row - rw0] + s[row + rwp1] - s[row + rw0]))
-                    d[row] = SD_NULL;
-            }
-
-            s += src_pitch;
-            d += row_size;
-        }
-
-    } else {    // white (high value) scratches
-
-        for (int h = 0; h < height; h += 1) {
-            for (int row = rwp1; row < row_size - rwp1; row += 1) {
-                if (d[row] == SD_EXTREM && (s[row - rw0] - s[row] < mindif) && (s[row + rw0] - s[row] < mindif)
-                    && (abs(s[row - rwp1] - s[row + rwp1]) <= asym)
-                    && (s[row - rw0] - s[row - rwm1] + s[row + rw0] - s[row + rwm1] < s[row - rwp1] - s[row - rw0] + s[row + rwp1] - s[row + rw0]))
-                    d[row] = SD_NULL;
-            }
-
-            s += src_pitch;
-            d += row_size;
-        }
-    }
-}
-
-static void  close_gaps(BYTE *VS_RESTRICT d, int rows, int height, int maxgap) {
-    for (int h = maxgap; h < height; h++) {
-        for (int r = 0; r < rows; r++) {
-            int rh = r + h * rows;
-            if (d[rh] == SD_EXTREM) {       // found first point of candidate
-                for (int j = 1; j < maxgap; j++)
-                    d[rh - j * rows] = SD_EXTREM;    // expand to previous lines in range
-            }
-        }
-    }
-}
-
-// fixme, weird variable scoping but probably not worth the effort to improve further
-static void  test_scratches(BYTE *VS_RESTRICT d, int rows, int height, int maxwidth, int minlens, int maxlens, float maxangle) {
-    int rhcnew = 0;
-    int len = 0;
-    BYTE maskold, masknew;
-
-    for (int h = 0; h < height; h += 1) {
-        for (int r = 2; r < rows - 2; r += 1) {
-            int rh = r + h * rows;
-            if (d[rh] == SD_EXTREM) {       // found first point of candidate
-
-                for (int pass = 1; pass <= 2; pass += 1) {	// two passes
-
-                    if (pass == 1) {             // First pass - test
-                        maskold = SD_EXTREM;
-                        masknew = SD_TESTED;
-                    } else {                      // Second pass - decision
-                        maskold = SD_TESTED;  // repeat last cycle, but convert SD_TESTED to masknew
-                        if (len >= minlens && len <= maxlens) {
-                            masknew = SD_GOOD;
-                        }  // Good scratch found!
-                        else {
-                            masknew = SD_REJECT;
-                        }   // Bad scratch, reject
-                    }
-
-                    int rhc = rh + 1;             // centered to scratch for maxwidth=3
-
-                    for (len = 0; len < height - h; len += 1) {     // cycle along scratch
-                        int nrow = 0;  // number good points in row
-                        if (maxwidth >= 3) {
-                            if (d[rhc - 2] == maskold) {
-                                d[rhc - 2] = masknew;
-                                rhcnew = rhc - 2;
-                                nrow = nrow + 1;
-                            }
-                            if (d[rhc + 2] == maskold) {
-                                d[rhc + 2] = masknew;
-                                rhcnew = rhc + 2;
-                                nrow = nrow + 1;
-                            }
-                        }
-                        if (d[rhc - 1] == maskold) {
-                            d[rhc - 1] = masknew;
-                            rhcnew = rhc - 1;
-                            nrow = nrow + 1;
-                        }
-                        if (d[rhc + 1] == maskold) {
-                            d[rhc + 1] = masknew;
-                            rhcnew = rhc + 1;
-                            nrow = nrow + 1;
-                        }
-                        if (d[rhc] == maskold) {
-                            d[rhc] = masknew;
-                            rhcnew = rhc;
-                            nrow = nrow + 1;
-                        }
-                        // end of points tests, check result for row:
-                        if ((nrow > 0) && (maxwidth + len * maxangle / 57 > abs(rhcnew % rows - r)))// check gap, and angle
-                        {
-                            rhc = rhcnew + rows;           // new center for next row test
-                        } else {    // if no points or big angle, it is end of scratch, break  cycle
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-static void  mark_scratches_plane(BYTE *VS_RESTRICT dest_data, ptrdiff_t dest_pitch, ptrdiff_t row_size, int height, BYTE *VS_RESTRICT scratchdata, BYTE mask, BYTE value) {
-    for (int h = 0; h < height; h++) {
-        for (int row = 0; row < row_size; row++) {
-            if (scratchdata[row] == mask)
-                dest_data[row] = value;
-        }
-        dest_data += dest_pitch;
-        scratchdata += row_size;
-    }
-}
-
-static void remove_scratches_plane(const BYTE *VS_RESTRICT src_data, ptrdiff_t src_pitch, BYTE *VS_RESTRICT dest_data, ptrdiff_t dest_pitch,
-    const BYTE *VS_RESTRICT blured_data, ptrdiff_t blured_pitch, int row_size, int height, BYTE *VS_RESTRICT d,
-    int mindif1, int maxwidth, int keep100, int border) {
-    int rad = maxwidth / 2;  // 3/2=1
-    int keep256 = (keep100 * 256) / 100; // to norm 256
-    int div2rad2 = (256 * 256) / (2 * rad + 2); // to div by 2*rad+2, replace division by mult and shift
-
-    for (int h = 0; h < height; h += 1) {
-        int left = 0; // v.0.9.1
-        for (int row = rad + border + 2; row < row_size - rad - border - 2; row += 1) {
-
-            if (!!(d[row] & SD_GOOD) && !(d[row - 1] & SD_GOOD))         // the scratch left
-                left = row;                                           // memo
-            if (left != 0 && !!(d[row] & SD_GOOD) && !(d[row + 1] & SD_GOOD)) {        // the scratch right
-                int rowc = (left + row) / 2;                                // the scratch center
-
-                for (int i = -rad; i <= rad; i += 1) {          // in scratch
-                    int newdata1 = ((keep256 * (src_data[rowc + i] + blured_data[rowc - rad - border - 1] - blured_data[rowc + i])) + (256 - keep256) * src_data[rowc - rad - border - 1]) / 256;
-                    int newdata2 = ((keep256 * (src_data[rowc + i] + blured_data[rowc + rad + border + 1] - blured_data[rowc + i])) + (256 - keep256) * src_data[rowc + rad + border + 1]) / 256;
-                    int newdata = ((newdata1 * (rad - i + 1) + newdata2 * (rad + i + 1)) * div2rad2) / (256 * 256); // weighted left and right
-                    dest_data[rowc + i] = std::min(255, std::max(0, newdata));
-                }
-                for (int i = -rad - border; i < -rad; i += 1) {         // at left border
-                    int newdata = src_data[rowc + i] + blured_data[rowc - rad - border - 1] - blured_data[rowc + i];
-                    newdata = (keep256 * newdata + (256 - keep256) * src_data[rowc - rad - border - 1]) / 256;
-                    dest_data[rowc + i] = std::min(255, std::max(0, newdata));
-                }
-                for (int i = rad + 1; i <= rad + border; i += 1) {         // at right border
-                    int newdata = src_data[rowc + i] + blured_data[rowc + rad + border + 1] - blured_data[rowc + i];
-                    newdata = (keep256 * newdata + (256 - keep256) * src_data[rowc + rad + border + 1]) / 256;
-                    dest_data[rowc + i] = std::min(255, std::max(0, newdata));
-                }
-                left = 0;
-            }
-        }
-        src_data += src_pitch;
-        dest_data += dest_pitch;
-        blured_data += blured_pitch;
-        d += row_size;
-    }
-
-}
-
 void DeScratchShared::DeScratch_pass(const BYTE *VS_RESTRICT srcp, ptrdiff_t src_pitch, const BYTE *VS_RESTRICT bluredp, ptrdiff_t blured_pitch,
     BYTE *VS_RESTRICT destp, ptrdiff_t dest_pitch, int row_sizep, int heightp, int hscale, int mindifp, int asym) {
 
     if (row_sizep < maxwidth + 3)
         return;
 
-    switch (maxwidth) {
-    case 1: get_extrems_plane<1>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-    case 3: get_extrems_plane<3>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-    case 5: get_extrems_plane<5>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-    case 7: get_extrems_plane<7>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-    case 9: get_extrems_plane<9>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-    case 11: get_extrems_plane<11>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-    case 13: get_extrems_plane<13>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-    case 15: get_extrems_plane<15>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-    default:
-        assert(false);
-    }
-
-    if (minwidth > 1) {
-        int removewidth = minwidth - 2;
-        switch (removewidth) {
-        case 1: remove_min_extrems_plane<1>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-        case 3: remove_min_extrems_plane<3>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-        case 5: remove_min_extrems_plane<5>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-        case 7: remove_min_extrems_plane<7>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-        case 9: remove_min_extrems_plane<9>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-        case 11: remove_min_extrems_plane<11>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-        case 13: remove_min_extrems_plane<13>(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym); break;
-        default:
-            assert(false);
-        }
-    }
-    close_gaps(scratchdata, row_sizep, heightp, maxgap / hscale);
-    test_scratches(scratchdata, row_sizep, heightp, maxwidth, minlen / hscale, maxlen / hscale, maxangle);
+    kernels->get_extrems(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym, maxwidth);
+    if (minwidth > 1)
+        kernels->remove_min_extrems(bluredp, blured_pitch, row_sizep, heightp, scratchdata, mindifp, asym, minwidth - 2);
+    kernels->close_gaps(scratchdata, row_sizep, heightp, maxgap / hscale);
+    kernels->test_scratches(scratchdata, row_sizep, heightp, maxwidth, minlen / hscale, maxlen / hscale, maxangle);
 
     if (mark) {
-        mark_scratches_plane(destp, dest_pitch, row_sizep, heightp, scratchdata, SD_GOOD, (mindifp > 0) ? 0 : 255);
-        mark_scratches_plane(destp, dest_pitch, row_sizep, heightp, scratchdata, SD_REJECT, 127);
+        kernels->mark_scratches(destp, dest_pitch, row_sizep, heightp, scratchdata, SD_GOOD, (mindifp > 0) ? 0 : 255);
+        kernels->mark_scratches(destp, dest_pitch, row_sizep, heightp, scratchdata, SD_REJECT, 127);
     } else {
-        remove_scratches_plane(srcp, src_pitch, destp, dest_pitch, bluredp, blured_pitch,
-            row_sizep, heightp, scratchdata, mindifp, maxwidth, keep, border);
+        kernels->remove_scratches(srcp, src_pitch, destp, dest_pitch, bluredp, blured_pitch,
+            row_sizep, heightp, scratchdata, maxwidth, keep, border);
     }
 }
 
@@ -476,13 +229,14 @@ AVSValue __cdecl Create_DeScratch(AVSValue args, void *user_data, IScriptEnviron
         args[16].AsInt(1), //mindwidth
         args[17].AsInt(0), // window left (inclusive)
         args[18].AsInt(INT_MAX), // window right (exclusive), clamped to frame width
+        args[19].AsInt(-1), // instruction set, -1 = best available
         env);
 }
 
 const AVS_Linkage *AVS_linkage = 0;
 extern "C" __declspec(dllexport) const char *__stdcall AvisynthPluginInit3(IScriptEnvironment * env, const AVS_Linkage *const vectors) {
     AVS_linkage = vectors;
-    env->AddFunction("descratch", "c[mindif]i[asym]i[maxgap]i[maxwidth]i[minlen]i[maxlen]i[maxangle]f[blurlen]i[keep]i[border]i[modeY]i[modeU]i[modeV]i[mindifUV]i[mark]b[minwidth]i[left]i[right]i", Create_DeScratch, 0);
+    env->AddFunction("descratch", "c[mindif]i[asym]i[maxgap]i[maxwidth]i[minlen]i[maxlen]i[maxangle]f[blurlen]i[keep]i[border]i[modeY]i[modeU]i[modeV]i[mindifUV]i[mark]b[minwidth]i[left]i[right]i[opt]i", Create_DeScratch, 0);
     // The filter reuses shared per-instance scratch buffers (buf, scratchdata),
     // so it must never run concurrently on the same instance. The env passed to
     // AvisynthPluginInit3 always implements IScriptEnvironment2 under AviSynth+.
@@ -604,6 +358,11 @@ static void VS_CC deScratchCreate(const VSMap *in, VSMap *out, void *userData, V
     d->wright = vsapi->mapGetIntSaturated(in, "right", 0, &err);
     if (err)
         d->wright = INT_MAX; // clamped to frame width below
+    d->opt = vsapi->mapGetIntSaturated(in, "opt", 0, &err);
+    if (err)
+        d->opt = -1;
+    if (const char *error = select_kernels(d->opt, &d->kernels))
+        RETERROR((std::string("Descratch: ") + error).c_str());
 
     if (d->mindif <= 0)
         RETERROR("Descratch: mindif must be positive!");
@@ -690,7 +449,7 @@ static void VS_CC deScratchCreate(const VSMap *in, VSMap *out, void *userData, V
     d->blured_clip = vsapi->mapGetNode(result, "clip", 0, nullptr);
     vsapi->freeMap(result);
 
-    d->scratchdata = (BYTE *)malloc(vi->height * vi->width);
+    d->scratchdata = (BYTE *)malloc(vi->height * vi->width + SCRATCHDATA_PADDING);
     d->buf = (BYTE *)malloc(d->height * d->buf_pitch);
     if (!d->scratchdata || !d->buf)
         RETERROR("Descratch: out of memory!");
@@ -704,5 +463,5 @@ static void VS_CC deScratchCreate(const VSMap *in, VSMap *out, void *userData, V
 
 VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin *plugin, const VSPLUGINAPI *vspapi) {
     vspapi->configPlugin("com.vapoursynth.descratch", "descratch", "DeScratch for Vapoursynth and friends", VS_MAKE_VERSION(3, 0), VAPOURSYNTH_API_VERSION, 0, plugin);
-    vspapi->registerFunction("DeScratch", "clip:vnode;mindif:int:opt;asym:int:opt;maxgap:int:opt;maxwidth:int:opt;minlen:int:opt;maxlen:int:opt;maxangle:float:opt;blurlen:int:opt;keep:int:opt;border:int:opt;modey:int:opt;modeu:int:opt;modev:int:opt;mindifuv:int:opt;mark:int:opt;minwidth:int:opt;left:int:opt;right:int:opt;", "clip:vnode;", deScratchCreate, nullptr, plugin);
+    vspapi->registerFunction("DeScratch", "clip:vnode;mindif:int:opt;asym:int:opt;maxgap:int:opt;maxwidth:int:opt;minlen:int:opt;maxlen:int:opt;maxangle:float:opt;blurlen:int:opt;keep:int:opt;border:int:opt;modey:int:opt;modeu:int:opt;modev:int:opt;mindifuv:int:opt;mark:int:opt;minwidth:int:opt;left:int:opt;right:int:opt;opt:int:opt;", "clip:vnode;", deScratchCreate, nullptr, plugin);
 }

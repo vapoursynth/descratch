@@ -32,10 +32,10 @@ We have also intermediate case by setting some percent of detail to keep.<br>
 In all cases, some nearest neighbours pixels may be also partially changed for smooth transition.</p>
 <h3>Usage in Avisynth+</h3>
 <p><code>DeScratch</code>(<var>int mindif, int asym, int maxgap, int maxwidth, int minlen, int maxlen, int maxangle, int blurlen, int keep, int border, 
-int modeY, int modeU, int modeV, int mindifUV, bool mark, int minwidth, int left, int right</var>)</p>
+int modeY, int modeU, int modeV, int mindifUV, bool mark, int minwidth, int left, int right, int opt</var>)</p>
 <h3>Usage in VapourSynth</h3>
 <p><code>descratch.DeScratch</code>(<var>vnode clip, int mindif, int asym, int maxgap, int maxwidth, int minlen, int maxlen, int maxangle, int blurlen, int keep, int border, 
-int modey, int modeu, int modev, int mindifuv, bool mark, int minwidth, int left, int right</var>)</p>
+int modey, int modeu, int modev, int mindifuv, bool mark, int minwidth, int left, int right, int opt</var>)</p>
 <p>All parameters are named and optional.</p>
 <h3>Plugin Parameters (all lowercase for VapourSynth)</h3>
 <p><var>mindif</var> - minimal difference of pixel value in scratch from neighbours pixels for luma plane<br>
@@ -61,6 +61,8 @@ int modey, int modeu, int modev, int mindifuv, bool mark, int minwidth, int left
 <var>minwidth</var> - minimal scratch width (odd from 1 to 15, default=1)<br>
 <var>left</var> - left margin of processing window (inclusive), default=0<br>
 <var>right</var> - right margin of processing window (exclusive), default = frame width<br>
+<var>opt</var> - instruction set (-1 - best available, 0 - C, 1 - SSE2, 2 - AVX2, 3 - AVX-512, 4 - NEON, default = -1).<br>
+&nbsp;&nbsp;&nbsp; All of them give the same result; it is an error to choose one the CPU does not have.<br>
 </p>
 <p>
 <var>maxgap</var>, <var>maxwidth</var>, <var>minwidth</var>, <var>minlen</var>, <var>blurlen</var>, 
