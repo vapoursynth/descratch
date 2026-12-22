@@ -74,6 +74,11 @@ public:
         int _modeY, int _modeU, int _modeV, int _mindifUV, bool _mark, int _minwidth, int _wleft, int _wright, IScriptEnvironment *env);
 
     PVideoFrame __stdcall GetFrame(int n, IScriptEnvironment *env);
+
+    // The scratch buffers (buf, scratchdata) belong to the instance, so it must never run concurrently.
+    int __stdcall SetCacheHints(int cachehints, int) {
+        return cachehints == CACHE_GET_MTMODE ? MT_SERIALIZED : 0;
+    }
 };
 
 //Here is the acutal constructor code used
@@ -483,10 +488,6 @@ const AVS_Linkage *AVS_linkage = 0;
 extern "C" __declspec(dllexport) const char *__stdcall AvisynthPluginInit3(IScriptEnvironment * env, const AVS_Linkage *const vectors) {
     AVS_linkage = vectors;
     env->AddFunction("descratch", "c[mindif]i[asym]i[maxgap]i[maxwidth]i[minlen]i[maxlen]i[maxangle]f[blurlen]i[keep]i[border]i[modeY]i[modeU]i[modeV]i[mindifUV]i[mark]b[minwidth]i[left]i[right]i", Create_DeScratch, 0);
-    // The filter reuses shared per-instance scratch buffers (buf, scratchdata),
-    // so it must never run concurrently on the same instance. The env passed to
-    // AvisynthPluginInit3 always implements IScriptEnvironment2 under AviSynth+.
-    static_cast<IScriptEnvironment2 *>(env)->SetFilterMTMode("descratch", MT_SERIALIZED, true);
     return "DeScratch";
 }
 
